@@ -1,8 +1,8 @@
 # simd-raytracer
 
-A Monte Carlo path tracer in Go, using SIMD ray-packet tracing against a
-BVH4 over triangle meshes. Design doc:
-`~/dev/project-docs/go-simd-raytracer-DESIGN.md`.
+A Monte Carlo path tracer in Go. The scalar mesh renderer uses a bounding
+volume hierarchy (BVH); the experimental SIMD renderer traces ray packets
+and checks all triangles without a BVH.
 
 ## Build phases
 
@@ -29,33 +29,37 @@ rays. Reproduce with:
 
 ```sh
 go run ./cmd/raytracer -width 1920 -height 1080 -spp 32 -out sphere_scalar.ppm
-GOEXPERIMENT=simd $(go env GOPATH)/bin/go1.27rc1 run ./cmd/raytracer -simd -width 1920 -height 1080 -spp 32 -out sphere_simd.ppm
+simd_go="$(GOTOOLCHAIN=go1.27rc1 go env GOROOT)/bin/go"
+GOEXPERIMENT=simd "$simd_go" run ./cmd/raytracer -simd -width 1920 -height 1080 -spp 32 -out sphere_simd.ppm
 ```
 (swap in `-obj testdata/cube.obj -camX 2.5 -camY 2 -camZ 1.5 -lookX 0 -lookY 0 -lookZ -3` for the cube)
 
 ## Toolchain
 
-SIMD code (`internal/simdvec`, `cmd/raytracer/simd_render.go`)
-requires Go 1.27rc1 with `GOEXPERIMENT=simd` (the stable `go` on PATH
-here is too old, and Go 1.26's `simd/archsimd` is amd64-only - useless
-on Apple Silicon). Install once:
+`go.mod` declares Go 1.27 and names `go1.27rc1` as the preferred
+toolchain. For the scalar path, leave `GOEXPERIMENT` unset and use
+`go build ./...` or `go test ./...` from the repository root.
+
+The SIMD path uses the experimental `simd` package. Resolve the pinned
+toolchain before setting `GOEXPERIMENT=simd`, then run its `go` binary
+directly. This avoids handing the experiment flag to the older launcher.
+The renderer contains a workaround tied to `go1.27rc1`, so verify the
+intersection tests before switching SIMD toolchains.
 
 ```sh
-go install golang.org/dl/go1.27rc1@latest
-$(go env GOPATH)/bin/go1.27rc1 download
-```
+simd_go="$(GOTOOLCHAIN=go1.27rc1 go env GOROOT)/bin/go"
 
-Then build/run/test with `GOEXPERIMENT=simd $(go env GOPATH)/bin/go1.27rc1 ...`:
-
-```sh
 # render (real image output, works fine via `run`/`build` since
 # everything SIMD-related lives in package main - see simd_render.go's
 # doc comment for why)
-GOEXPERIMENT=simd $(go env GOPATH)/bin/go1.27rc1 run ./cmd/raytracer -simd -out out.ppm
+GOEXPERIMENT=simd "$simd_go" run ./cmd/raytracer -simd -out out.ppm
+
+# check SIMD renderer intersections against the scalar implementations
+GOEXPERIMENT=simd "$simd_go" test ./cmd/raytracer
 
 # internal/simdvec specifically needs `test`, not `build` - see its
 # doc comment for the confirmed compiler bug behind that
-GOEXPERIMENT=simd $(go env GOPATH)/bin/go1.27rc1 test ./internal/simdvec/... -v -bench=.
+GOEXPERIMENT=simd "$simd_go" test ./internal/simdvec/... -v -bench=.
 ```
 
 **Known go1.27rc1 compiler bugs hit and worked around while building
@@ -86,10 +90,8 @@ they weren't bugs in this code):
   workaround would then double-invert) - that's the intended signal
   to remove it.
 
-Everything else (`go build ./...`, `go test ./...`, no flags, any
-Go >= 1.21) continues to work exactly as before - SIMD-only code is
-excluded from those by `//go:build goexperiment.simd` tags, so scalar
-development is unaffected.
+The `goexperiment.simd` build tags keep the SIMD code out of default
+scalar builds and tests.
 
 ## Layout
 
